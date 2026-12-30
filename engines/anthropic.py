@@ -209,8 +209,8 @@ class ClaudeTranslate(GenAI):
         try:
             body = json.dumps({
                 'model': self.model,
-                'max_tokens': 20,
-                'temperature': 0,
+                'max_tokens': 20 + self._thinking_headroom(),
+                **self._deterministic_sampling(),
                 'system': (
                     'Classify the following text as either a genuine '
                     'translation or a refusal to translate. Respond with '
@@ -237,7 +237,7 @@ class ClaudeTranslate(GenAI):
                     self.proxy_uri if self.proxy_type == 'http' else None),
             )
             result = json.loads(response)
-            classification = result['content'][0]['text'].strip().lower()
+            classification = self._message_text(result).strip().lower()
             is_refusal = 'refusal' in classification
             log.info('Refusal classification: %s (indicators: %d)'
                      % (classification, indicator_count))
@@ -311,6 +311,13 @@ class ClaudeTranslate(GenAI):
         'content filtering policy',
     ]
 
+    # Synthetic reply for refusals that arrive without any text. It is worded
+    # to match _refusal_indicators, so the usual refusal detection handles it.
+    _refusal_text = (
+        'I cannot translate this copyrighted material. '
+        'I would be happy to help with shorter excerpts from '
+        'copyrighted content.')
+
     def _is_content_filter_error(self, exc):
         msg = str(exc).lower()
         return any(m in msg for m in self._content_filter_markers)
@@ -320,13 +327,9 @@ class ClaudeTranslate(GenAI):
         detection (pattern + LLM) will recognize. Matches the shape of
         the streaming output (generator) when stream=True, plain string
         otherwise."""
-        text = (
-            'I cannot translate this copyrighted material. '
-            'I would be happy to help with shorter excerpts from '
-            'copyrighted content.')
         if self.stream:
-            return iter([text])
-        return text
+            return iter([self._refusal_text])
+        return self._refusal_text
 
     def translate(self, content):
         # Use dynamic timeout only if enabled (default: disabled)
@@ -3251,7 +3254,7 @@ class ClaudeTranslate(GenAI):
         body = json.dumps({
             'model': self.model,
             'max_tokens': 64_000,
-            'temperature': 0,
+            **self._deterministic_sampling(),
             'stream': True,
             'system': [
                 {
@@ -3747,6 +3750,21 @@ class ClaudeTranslate(GenAI):
             r'claude-(opus-4-[7-9]|(opus|sonnet|haiku)-[5-9]|fable|mythos)',
             self.model) is None
 
+    def _deterministic_sampling(self):
+        return {'temperature': 0} if self._accepts_sampling() else {}
+
+    def _thinking_headroom(self):
+        # The models that reject sampling parameters also think by default,
+        # and thinking counts toward max_tokens. Without extra room, it could
+        # cut off the translation.
+        return 0 if self._accepts_sampling() else 16_000
+
+    def _message_text(self, message):
+        # Thinking blocks may precede the text and have no "text" field.
+        return ''.join(
+            block['text'] for block in message['content']
+            if block.get('type') == 'text')
+
     def get_body(self, text):
         # Calculate max_tokens based on model and input length
         # Estimate output will be similar length to input
@@ -3786,7 +3804,7 @@ class ClaudeTranslate(GenAI):
         # Add 10% buffer for safety
         max_tokens = min(int(estimated_output_tokens * 1.1), model_max_output)
         # Minimum 4096 tokens
-        max_tokens = max(max_tokens, 4_096)
+        max_tokens = max(max_tokens, 4_096) + self._thinking_headroom()
 
         # Build system message with optional caching.
         # Three possible cached system shapes:
@@ -3936,8 +3954,10 @@ class ClaudeTranslate(GenAI):
             return self._parse_stream(response)
 
         response_json = json.loads(response)
-        response_content_text: str = response_json['content'][0]['text']
-        return response_content_text
+        text = self._message_text(response_json)
+        if not text and response_json.get('stop_reason') == 'refusal':
+            return self._refusal_text
+        return text
 
     def _parse_stream(self, data: Response) -> Generator:
         while True:
@@ -3971,12 +3991,11 @@ class ClaudeTranslate(GenAI):
                     # detection (pattern + LLM) picks it up uniformly.
                     delta = chunk.get('delta') or {}
                     if delta.get('stop_reason') == 'refusal':
-                        yield ('I cannot translate this copyrighted material. '
-                               'I would be happy to help with shorter '
-                               'excerpts from copyrighted content.')
+                        yield self._refusal_text
                 elif event_type == 'content_block_delta':
                     delta = chunk.get('delta')
-                    if delta is not None:
+                    # Thinking and signature deltas carry no text.
+                    if delta is not None and delta.get('text') is not None:
                         yield str(delta.get('text'))
                 elif event_type == 'error':
                     raise Exception(
@@ -4073,7 +4092,7 @@ class ClaudeBatchTranslate(ClaudeTranslate):
                 custom_id = result['custom_id']
                 if result['result']['type'] == 'succeeded':
                     message = result['result']['message']
-                    translation = message['content'][0]['text']
+                    translation = self._message_text(message)
                     results[custom_id] = translation
                 else:
                     # Handle errors

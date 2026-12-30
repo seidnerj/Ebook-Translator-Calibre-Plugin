@@ -37,6 +37,8 @@ zip -r "$TMP_ZIP" . \
     -x ".github/*" \
     -x ".claude/*" \
     -x ".idea/*" \
+    -x ".envrc" \
+    -x ".pytest_cache/*" \
     -x "__pycache__/*" \
     -x "*/__pycache__/*" \
     -x "*/*/__pycache__/*" \

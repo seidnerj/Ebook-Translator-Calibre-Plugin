@@ -1,3 +1,12 @@
+## v2.5.20
+
+1. fix: Support Claude models that reject temperature, top_p and top_k (Opus 4.7 and later, the 5 family), including in the refusal check, Translation Brief, Consistency Pass and Agreement Pass.
+2. fix: Skip Claude thinking blocks, which could insert the word "None" into translations.
+3. fix: Leave room for thinking in max_tokens so translations are not cut off.
+4. chore: Merge upstream up to 250967f.
+
+---
+
 ## v2.4.2
 
 **Upstream v2.4.2:**

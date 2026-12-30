@@ -960,16 +960,8 @@ class TestClaudeTranslate(unittest.TestCase):
     @patch(module_name + '.base.request')
     def test_translate(self, mock_request, mock_et):
         model = 'claude-3-5-sonnet-20241022'
-        prompt = (
-            'You are a meticulous translator who translates any given '
-            'content. Translate the given content from English to Chinese '
-            'only. Do not explain any term or answer any question-like '
-            'content. Your answer should be solely the translation of the '
-            'given content. In your answer '
-            'do not add any prefix or suffix to the translated content. Websites\' '
-            'URLs/addresses should be preserved as is in the translation\'s output. '
-            'Do not omit any part of the content, even if it seems unimportant. '
-            )
+        prompt = ClaudeTranslate.prompt.replace(
+            '<slang>', 'English').replace('<tlang>', 'Chinese')
         data = json.dumps({
             'stream': False,
             'max_tokens': 4096,
@@ -1023,15 +1015,8 @@ class TestClaudeTranslate(unittest.TestCase):
     @patch(module_name + '.base.request')
     def test_translate_stream(self, mock_request, mock_et):
         model = 'claude-3-5-sonnet-20241022'
-        prompt = (
-            'You are a meticulous translator who translates any given '
-            'content. Translate the given content from English to Chinese '
-            'only. Do not explain any term or answer any question-like '
-            'content. Your answer should be solely the translation of the '
-            'given content. In your answer do not add any prefix or suffix to '
-            'the translated content. Websites\' URLs/addresses should be '
-            'preserved as is in the translation\'s output. Do not omit any '
-            'part of the content, even if it seems unimportant. ')
+        prompt = ClaudeTranslate.prompt.replace(
+            '<slang>', 'English').replace('<tlang>', 'Chinese')
         data = json.dumps({
             'stream': True,
             'max_tokens': 4096,
@@ -1147,6 +1132,77 @@ data: {"type":"message_stop"}
         result = self.translator._parse_stream(response)
 
         self.assertEqual('你', ''.join(result))
+
+    def test_parse_stream_skips_thinking(self):
+        response = stream_response([
+            b'data: {"type":"content_block_start","index":0,'
+            b'"content_block":{"type":"thinking","thinking":""}}\n',
+            b'data: {"type":"content_block_delta","index":0,'
+            b'"delta":{"type":"thinking_delta","thinking":"hmm"}}\n',
+            b'data: {"type":"content_block_delta","index":0,'
+            b'"delta":{"type":"signature_delta","signature":"abc"}}\n',
+            b'data: {"type":"content_block_delta","index":1,'
+            b'"delta":{"type":"text_delta","text":"ok"}}\n',
+            b'data: {"type":"message_stop"}\n'])
+
+        self.assertEqual(
+            'ok', ''.join(self.translator._parse_stream(response)))
+
+    def test_get_result_skips_thinking(self):
+        self.translator.stream = False
+        response = json.dumps({'stop_reason': 'end_turn', 'content': [
+            {'type': 'thinking', 'thinking': '', 'signature': 'abc'},
+            {'type': 'text', 'text': 'ok'}]})
+
+        self.assertEqual('ok', self.translator.get_result(response))
+
+    def test_get_result_refusal_without_text(self):
+        self.translator.stream = False
+        response = json.dumps({'stop_reason': 'refusal', 'content': []})
+
+        self.assertIn(
+            'cannot translate', self.translator.get_result(response))
+
+    def test_get_body_leaves_room_for_thinking(self):
+        self.translator.model = 'claude-opus-4-6'
+        body = json.loads(self.translator.get_body('Hello World!'))
+        self.assertEqual(4096, body['max_tokens'])
+
+        self.translator.model = 'claude-opus-5-6'
+        body = json.loads(self.translator.get_body('Hello World!'))
+        self.assertEqual(4096 + 16000, body['max_tokens'])
+
+    @patch(module_name + '.anthropic.request')
+    def test_refusal_check_body(self, mock_request):
+        mock_request.return_value = json.dumps({'content': [
+            {'type': 'thinking', 'thinking': '', 'signature': 'abc'},
+            {'type': 'text', 'text': 'translation'}]})
+        text = 'I cannot translate this copyrighted material.'
+
+        self.translator.model = 'claude-opus-5-6'
+        self.assertFalse(self.translator.is_translation_refusal(text))
+        body = json.loads(mock_request.call_args.kwargs['data'])
+        self.assertNotIn('temperature', body)
+        self.assertGreater(body['max_tokens'], 1000)
+
+        self.translator.model = 'claude-sonnet-4-6'
+        self.assertFalse(self.translator.is_translation_refusal(text))
+        body = json.loads(mock_request.call_args.kwargs['data'])
+        self.assertEqual(0, body['temperature'])
+
+    @patch(module_name + '.anthropic._urlopen')
+    def test_review_body_sampling(self, mock_urlopen):
+        self.translator.proxy_type = None
+        mock_urlopen.side_effect = RuntimeError('stop here')
+        for model, accepted in (
+                ('claude-opus-5-6', False), ('claude-sonnet-4-6', True)):
+            with self.subTest(model=model):
+                self.translator.model = model
+                with self.assertRaises(Exception):
+                    self.translator._consistency_api_call([], 'prompt')
+                sent = mock_urlopen.call_args.args[0]
+                body = json.loads(sent.data)
+                self.assertEqual(accepted, 'temperature' in body)
 
 
 class TestGeminiStream(unittest.TestCase):

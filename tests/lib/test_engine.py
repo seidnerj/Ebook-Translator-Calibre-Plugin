@@ -1133,6 +1133,17 @@ data: {"type":"message_stop"}
 
         self.assertEqual('你', ''.join(result))
 
+    def test_hebrew_prompt_niqqud(self):
+        self.translator.target_lang = 'Hebrew'
+        self.assertIn(
+            'Leave all other words without Niqqud.',
+            self.translator._get_prompt())
+
+        self.translator.target_lang = 'Hebrew (with Niqqud)'
+        prompt = self.translator._get_prompt()
+        self.assertIn('all text in Hebrew is with Niqqud', prompt)
+        self.assertNotIn('without Niqqud', prompt)
+
     def test_parse_stream_skips_thinking(self):
         response = stream_response([
             b'data: {"type":"content_block_start","index":0,'

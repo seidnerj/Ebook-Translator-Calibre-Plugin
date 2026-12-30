@@ -1,3 +1,9 @@
+## v2.5.21
+
+1. feat: In plain Hebrew, Claude now writes names, invented or transliterated words and ambiguous words with niqqud.
+
+---
+
 ## v2.5.20
 
 1. fix: Support Claude models that reject temperature, top_p and top_k (Opus 4.7 and later, the 5 family), including in the refusal check, Translation Brief, Consistency Pass and Agreement Pass.

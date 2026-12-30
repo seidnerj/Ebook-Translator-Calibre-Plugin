@@ -4,7 +4,6 @@ import time
 import json
 from html import unescape
 from subprocess import Popen, PIPE
-from http.client import IncompleteRead
 
 from ..lib.utils import request, traceback_error
 
@@ -151,7 +150,7 @@ class GoogleTranslate(Base):
                 startupinfo.dwFlags |= STARTF_USESHOWWINDOW
             process = Popen(
                 command, stdout=PIPE, stderr=PIPE, universal_newlines=True,
-                startupinfo=startupinfo)
+                errors='replace', startupinfo=startupinfo)
         except Exception:
             if silence:
                 return None
@@ -347,7 +346,7 @@ class GeminiTranslate(GenAI):
 
     models: list[str] = []
     # TODO: Handle the default model more appropriately.
-    model: str | None = 'gemini-2.5-flash'
+    model: str | None = 'gemini-3.5-flash-lite'
 
     def __init__(self):
         super().__init__()
@@ -438,15 +437,18 @@ class GeminiTranslate(GenAI):
     def _parse_stream(self, response):
         while True:
             try:
-                line = response.readline().decode('utf-8').strip()
-            except IncompleteRead:
-                continue
+                raw = response.readline()
+                line = raw.decode('utf-8').strip()
             except Exception as e:
                 raise Exception(
                     _('Can not parse returned response. Raw data: {}')
                     .format(str(e)))
+            # readline() returns b'' forever once the server closes the
+            # stream, so stop here even without an end marker.
+            if not raw:
+                break
             if line.startswith('data:'):
-                item = json.loads(line.split('data: ')[1])
+                item = json.loads(line.split('data:', 1)[1].strip())
                 candidate = item['candidates'][0]
                 content = candidate['content']
                 if 'parts' in content.keys():
